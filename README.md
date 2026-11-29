@@ -109,6 +109,41 @@ sudo ./db.sh import /usr/local/lnmp/backup/2026-11/2026-11-20-153012-mongo.archi
   MySQL 的备份文件（`.sql`/`.sql.gz`）会被明确拦下——本环境没有 MySQL。
 - 需要 mongod 在运行，否则提示先 `sudo ./ctrl.sh start mongodb`。
 
+## 异地备份（rclone）
+
+`db.sh` 只做本地备份；`remote-backup.sh` 在此基础上做**异地备份**：用开源工具
+[rclone](https://rclone.org/)（MIT 许可）把备份**加密后**传到远端，防止本机磁盘损坏、
+勒索病毒、机房故障导致本地备份一起丢失。默认对**文件内容与文件名都加密**（rclone crypt），
+远端即使被读取也看不到明文。
+
+**准备**：① 安装 rclone（`curl https://rclone.org/install.sh | sudo bash`，或包管理器）；
+② 用 `rclone config` 配好一个底层远端（SFTP / 阿里云 OSS / S3 / WebDAV 等）并记住其名称。
+
+```bash
+sudo ./remote-backup.sh init                   # 一次性向导：选底层远端、设目录、生成 crypt 密码、测试连通
+sudo ./remote-backup.sh backup-push            # 本地备份 -> 加密上传 -> sha256 校验 -> 按策略保留
+sudo ./remote-backup.sh list                   # 列出远端备份
+sudo ./remote-backup.sh verify                 # 校验配置与连通性
+sudo ./remote-backup.sh prune                  # 手动清理过期备份
+sudo ./remote-backup.sh restore 2026-11/xxx    # 从远端取回解密并导入（整库覆盖，谨慎）
+```
+
+- **向导交互只此一次**：`init` 会让你选底层远端、填远端备份目录、保留天数与文件名前缀，
+  随机生成 crypt 密码并向远端写一个测试目录。其余命令全程非交互，可安全挂 cron。
+- **凭据隔离**：配置与密码写在 `/usr/local/lnmp/etc/remote-backup/`（权限 600），
+  该目录不在仓库内，不会被 git 跟踪；**crypt 密码只存本机**，丢失将无法解密远端备份，
+  请把该目录单独备份到安全处。
+- **校验**：上传后比对字节数与 sha256（下载回来算），一致才算成功；失败保留本地备份不删。
+- **保留**：按 `init` 设定的天数删除远端与本地旧备份，`keep_count>0` 时额外保留最近 N 个。
+- **定时任务**：例如每天 03:30 执行（写入 `/etc/cron.d/lnmp-remote-backup`）：
+
+  ```cron
+  30 3 * * * root /usr/local/lnmp/lnmp/remote-backup.sh backup-push >> /var/log/lnmp-install.log 2>&1
+  ```
+
+  注意脚本需以 root 运行（要读 MongoDB 凭据）；cron 的 PATH 可能不含 rclone，
+  必要时在 crontab 顶部加 `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`。
+
 ## 选装与单步执行
 
 ```bash

@@ -46,6 +46,7 @@ source "$LIB_DIR/os.sh"
 # --- 运行时路径 -------------------------------------------------------------
 readonly SRC_DIR="/usr/local/src/lnmp"      # 源码/安装包存放地，保留便于排查
 readonly STATE_DIR="/usr/local/lnmp/state"  # 各组件已装版本，用于幂等判断
+readonly BACKUP_DIR="/usr/local/lnmp/backup" # 数据库备份（db.sh 生成，按年-月分目录）
 readonly LOG_FILE="/var/log/lnmp-install.log"
 readonly CONFIG_NAME="config.ini"           # 版本配置（兼容旧名 lnmp.ini）
 

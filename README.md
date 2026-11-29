@@ -85,6 +85,30 @@ nginx / php-fpm / mongod / ocserv 安装完成后都会 `systemctl enable` 设�
 （只 enable 实际装了的服务，`99-verify` 会逐项报告状态）；无 systemd 的容器环境改用
 `ctrl.sh` 手动管理。
 
+## 数据库备份与导入
+
+`db.sh` 做 MongoDB 的**逻辑备份**（mongodump 整实例 archive，不是拷数据目录），
+压缩成单文件，按年-月分目录、按日期时间命名（lnmp 只含 MongoDB，没有 MySQL 组件）：
+
+```bash
+sudo ./db.sh backup                # 备份整实例
+sudo ./db.sh import /usr/local/lnmp/backup/2026-11/2026-11-20-153012-mongo.archive.gz
+```
+
+- 落点：`/usr/local/lnmp/backup/<年-月>/<年-月-日-时分秒>-mongo.archive.gz`。
+  文件名带时分秒，同一天多次备份不互相覆盖。
+- mongodump/mongorestore 属独立的 database-tools 包（服务器 tarball 与 mongosh
+  都不含），**首次执行 db.sh 时自动下载安装**到 `/usr/local/mongodb/bin`，版本由
+  config.ini 的 `mongodb_tools` 指定；已装过直接复用。构建名按系统自动挑，官方
+  只发 rhel93 构建，el8/openEuler 自动回退 amazon2。
+- 压缩由 `mongodump --gzip` 内部完成，不依赖系统 gzip。认证参数自动跟随
+  mongod.conf：开了 authorization 就用 config.ini 的 `mongodb_root_user/pass`，
+  没开则不带凭据（裸跑实例带凭据反而连不上）。
+- 导入按**文件名**识别（`*-mongo.archive.gz`，也认未压缩的 `.archive`），指定一个
+  文件即可。整库还原带 `--drop`：先删备份中涉及的同名集合再写入，导入前请确认文件。
+  MySQL 的备份文件（`.sql`/`.sql.gz`）会被明确拦下——本环境没有 MySQL。
+- 需要 mongod 在运行，否则提示先 `sudo ./ctrl.sh start mongodb`。
+
 ## 选装与单步执行
 
 ```bash
@@ -119,6 +143,9 @@ sudo ./scripts/00-deps.sh php            # 只装 PHP 的编译依赖
 - `mongodb_distro=auto`：按系统自动挑官方构建名，首选不可用自动回退重试；
   跨构建回退时 `mongodb_sha256` 不要 pin 死。
 - `mongodb_root_user/pass`：安装后初始化的管理员账号，留空则跳过（裸跑无认证）。
+- `mongodb_tools`：`db.sh` 备份/导入用的 database-tools 版本（mongodump/mongorestore，
+  服务器 tarball 与 mongosh 都不含），首次执行 `db.sh` 时自动下载安装；留空用脚本
+  内置默认版本。详见「数据库备份与导入」。
 - `php` 与 `xqkeji` 必须配对（当前 8.5.12 + v1.1.6-php8.5），否则 .so 加载失败。
   xqkeji 以 gitcode 归档为首选源，但 gitcode 的反爬按出口 IP 判，云主机即使带浏览
   器 UA 也会 418；此时脚本改用 gitcode 的 `git clone`（不经那条 WAF，排在 GitHub
@@ -213,6 +240,7 @@ fast-admin 用 `composer create-project` 建项目时会自动向上找到并执
 install.sh          主入口（只编排，活都在 scripts/ 下）
 config.ini          所有版本号与开关
 ctrl.sh             服务管理 start/stop/restart/status
+db.sh               数据库备份与导入（MongoDB，压缩单文件，见「数据库备份与导入」）
 bin/add-site.sh     登记站点（交互选域名：本地测试证书+hosts / ACME 自动签发，见「新增站点」）
 lib/common.sh       常量、日志、下载、幂等状态
 lib/os.sh           系统抽象层入口（按家族 source lib/os/*.sh）

@@ -116,8 +116,12 @@ sudo ./db.sh import /usr/local/lnmp/backup/2026-11/2026-11-20-153012-mongo.archi
 勒索病毒、机房故障导致本地备份一起丢失。默认对**文件内容与文件名都加密**（rclone crypt），
 远端即使被读取也看不到明文。
 
-**准备**：① 安装 rclone（`curl https://rclone.org/install.sh | sudo bash`，或包管理器）；
-② 用 `rclone config` 配好一个底层远端（SFTP / 阿里云 OSS / S3 / WebDAV 等）并记住其名称。
+**准备**：① rclone **无需预装**——脚本首次运行会按 `config.ini` 的 `rclone` 版本（当前 v1.76.0）
+从官网下载 zip、按官方 `SHA256SUMS` 校验后放到 `bin/rclone`，以后直接复用该本地二进制
+（绝对路径，cron 的 PATH 不含 rclone 也不受影响）；也可手动把 `rclone` 放到 `bin/` 或让脚本
+退回系统 PATH 里已装的版本。② 用 `rclone config` 配好一个底层远端（SFTP / 阿里云 OSS / S3 /
+WebDAV 等）并记住其名称。`bin/rclone` 已被 `.gitignore` 忽略、不入库；rclone 为 MIT 许可，
+见 `RCLONE-LICENSE.txt`。
 
 ```bash
 sudo ./remote-backup.sh init                   # 一次性向导：选底层远端、设目录、生成 crypt 密码、测试连通
@@ -141,8 +145,10 @@ sudo ./remote-backup.sh restore 2026-11/xxx    # 从远端取回解密并导入�
   30 3 * * * root /usr/local/lnmp/lnmp/remote-backup.sh backup-push >> /var/log/lnmp-install.log 2>&1
   ```
 
-  注意脚本需以 root 运行（要读 MongoDB 凭据）；cron 的 PATH 可能不含 rclone，
-  必要时在 crontab 顶部加 `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`。
+  注意脚本需以 root 运行（要读 MongoDB 凭据）。rclone 用脚本自带 `bin/rclone` 的绝对路径，
+  cron 的 PATH 不含它也能跑；若你改用系统 PATH 里的 rclone，再在 crontab 顶部补
+  `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`。首次部署先手动跑一次
+  `sudo ./remote-backup.sh verify`，让脚本完成 rclone 下载与远端连通校验后再挂 cron。
 
 ## 选装与单步执行
 

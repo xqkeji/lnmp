@@ -6,7 +6,8 @@
 # 不改动 db.sh；全程非交互（除一次性 init 向导），可安全挂 cron。
 #
 # 前置：
-#   1. 已安装 rclone（见 README「异地备份」）；
+#   1. rclone 无需预装：优先用仓库 bin/rclone，否则找系统 PATH，都没有则按 config.ini
+#      的固定版本从官网下载（SHA256SUMS 校验）到 bin/，cron 用绝对路径不受 PATH 影响；
 #   2. 已用 rclone config 配好至少一个底层远端（SFTP/OSS/S3/WebDAV 等）；
 #   3. 以 root 执行（与 db.sh 一致，要读 mongodb 凭据）。
 #
@@ -35,6 +36,70 @@ readonly CRYPT_REMOTE="backup-crypt"                        # crypt 包装层名
 readonly LOCAL_BACKUP_DIR="$BACKUP_DIR"                     # db.sh 的本地备份根目录
 readonly RB_TMP="${TMPDIR:-/tmp}/lnmp-remote-backup"
 
+# ---------- rclone 自举（免预装） -------------------------------------------
+# 版本取 config.ini 的 rclone 项（可用环境变量 RCLONE_VERSION 覆盖），固定便于复现。
+# 查找顺序：仓库 bin/rclone（绝对路径，规避 cron PATH）-> 系统 PATH -> 官网下载校验。
+# 版本延迟到 require_rclone 才确定（此时 main 已 load_config）
+RCLONE_VERSION="${RCLONE_VERSION:-}"
+RCLONE_BIN=""
+
+# 用函数转发，下面所有 rclone 调用无需改动；查系统二进制用 type -P（不受本函数影响）。
+rclone() { "$RCLONE_BIN" "$@"; }
+
+rclone_platform() {
+  local os arch
+  os="$(uname -s)"; arch="$(uname -m)"
+  case "$os" in
+    Linux*)   os=linux ;;
+    Darwin*)  os=osx ;;
+    MINGW*|MSYS*|CYGWIN*) os=windows ;;
+    *)        os=linux ;;
+  esac
+  case "$arch" in
+    x86_64|amd64)  arch=amd64 ;;
+    aarch64|arm64) arch=arm64 ;;
+    i?86)          arch=386 ;;
+    armv7*)        arch=arm-v7 ;;
+    armv6*)        arch=arm-v6 ;;
+    arm*)          arch=arm ;;
+    *)             arch=amd64 ;;
+  esac
+  printf '%s-%s' "$os" "$arch"
+}
+
+rclone_local_path() {
+  local suffix=""
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) suffix=".exe" ;;
+  esac
+  printf '%s/bin/rclone%s' "$ROOT_DIR" "$suffix"
+}
+
+# 下载固定版本到 bin/：复用 common.sh 的 fetch（断点续传 + 归档校验），再对 SHA256SUMS 校验
+rclone_bootstrap() {
+  local plat zip dest tmp src want
+  plat="$(rclone_platform)"
+  zip="rclone-v${RCLONE_VERSION}-${plat}.zip"
+  dest="$(rclone_local_path)"
+  command -v unzip >/dev/null 2>&1 || die "解压 rclone 需要 unzip（apt install unzip / dnf install unzip）；或手动把 rclone 放到 $dest"
+  tmp="$RB_TMP/rclone-bootstrap"
+  rm -rf "$tmp"; mkdir -p "$tmp"
+  step "未找到 rclone，自动下载 v${RCLONE_VERSION}（${plat}）到 $(dirname "$dest")/"
+  fetch "https://downloads.rclone.org/v${RCLONE_VERSION}/SHA256SUMS" "$tmp/SHA256SUMS"
+  fetch "https://downloads.rclone.org/v${RCLONE_VERSION}/$zip" "$tmp/$zip"
+  want=$(awk -v z="$zip" '$2 == z { print $1; exit }' "$tmp/SHA256SUMS")
+  [[ -n $want ]] || die "SHA256SUMS 中未找到 $zip，拒绝安装"
+  verify_file "$tmp/$zip" "$want" || die "rclone 包 sha256 校验失败，拒绝安装"
+  mkdir -p "$tmp/x"
+  unzip -q -o "$tmp/$zip" -d "$tmp/x" || die "解压 rclone 失败"
+  src="$(find "$tmp/x" -type f \( -name rclone -o -name rclone.exe \) | head -1)"
+  [[ -n $src && -s $src ]] || die "解压包中未找到 rclone 可执行文件"
+  mkdir -p "$(dirname "$dest")"
+  cp "$src" "$dest" && chmod 0755 "$dest" || die "安装 rclone 到 $dest 失败"
+  rm -rf "$tmp"
+  info "rclone 已就绪：$dest（v${RCLONE_VERSION}，sha256 校验通过）"
+}
+
 usage() {
   cat <<'EOF'
 用法：sudo ./remote-backup.sh <命令> [参数]
@@ -58,8 +123,19 @@ require_root() {
 }
 
 require_rclone() {
-  command -v rclone >/dev/null 2>&1 || die \
-    "未找到 rclone，请先安装：curl https://rclone.org/install.sh | sudo bash（详见 README「异地备份」）"
+  [[ -n $RCLONE_VERSION ]] || RCLONE_VERSION="${CFG_rclone:-1.76.0}"
+  if [[ -z $RCLONE_BIN ]]; then
+    local localbin
+    localbin="$(rclone_local_path)"
+    if [[ -x $localbin ]]; then
+      RCLONE_BIN="$localbin"
+    elif type -P rclone >/dev/null 2>&1; then
+      RCLONE_BIN="$(type -P rclone)"
+    else
+      rclone_bootstrap
+      RCLONE_BIN="$(rclone_local_path)"
+    fi
+  fi
   export RCLONE_CONFIG="$RCLONE_CONF"
 }
 

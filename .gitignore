@@ -2,3 +2,7 @@
 
 # 用户站点项目（scripts/add-site.sh 登记，结构 www/<name>/www）
 /www/
+
+# 异地备份自动下载的 rclone 二进制（remote-backup.sh 首次运行下载到 bin/，不入库）
+/bin/rclone
+/bin/rclone.exe

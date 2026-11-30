@@ -162,7 +162,7 @@ read_conf() {
     CONF["$key"]="$value"
   done < "$RB_CONF"
   : "${CONF[remote]:=$CRYPT_REMOTE}"
-  : "${CONF[keep_days]:=30}"
+  : "${CONF[keep_days]:=90}"
   : "${CONF[keep_count]:=0}"
   : "${CONF[banner]:=lnmp-mongo}"
 }
@@ -204,8 +204,8 @@ do_init() {
   base_path="${base_path#/}"
 
   local keep_days keep_count banner
-  read -rp "远端保留天数（默认 30）: " keep_days
-  keep_days="${keep_days:-30}"
+  read -rp "远端保留天数（默认 90）: " keep_days
+  keep_days="${keep_days:-90}"
   [[ $keep_days =~ ^[0-9]+$ ]] || die "保留天数必须为数字"
   read -rp "额外保留最近几个备份，0 表示仅按天数（默认 0）: " keep_count
   keep_count="${keep_count:-0}"

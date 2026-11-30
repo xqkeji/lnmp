@@ -168,7 +168,7 @@ sudo ./remote-backup.sh restore 2026-11/xxx    # 从远端取回解密并导入�
   该目录不在仓库内，不会被 git 跟踪；**crypt 密码只存本机**，丢失将无法解密远端备份，
   请把该目录单独备份到安全处。
 - **校验**：上传后比对字节数与 sha256（下载回来算），一致才算成功；失败保留本地备份不删。
-- **保留**：按 `init` 设定的天数删除远端与本地旧备份，`keep_count>0` 时额外保留最近 N 个。
+- **保留**：按 `init` 设定的天数（默认 90）删除远端与本地旧备份，`keep_count>0` 时额外保留最近 N 个。
 - **一次推送全部**：`backup-push` 会把本轮新产生的归档一并推送——`db.sh` 的 MongoDB
   (`*-mongo.archive.gz`) 与 `upload-backup.sh` 产出的各项目上传归档 (`*-upload-*.tar.gz`)。
   数据库恢复仍走 `restore`，上传目录恢复走 `upload-backup.sh restore`。

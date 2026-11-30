@@ -109,9 +109,39 @@ sudo ./db.sh import /usr/local/lnmp/backup/2026-11/2026-11-20-153012-mongo.archi
   MySQL 的备份文件（`.sql`/`.sql.gz`）会被明确拦下——本环境没有 MySQL。
 - 需要 mongod 在运行，否则提示先 `sudo ./ctrl.sh start mongodb`。
 
+## 上传目录备份
+
+`upload-backup.sh` 备份站点上传目录里的**用户数据**，与 `db.sh` 的数据库逻辑备份互补。
+它**自动扫描**站点根下所有项目的 `upload`/`asset` 目录（典型结构
+`www/<项目>/www/upload`），不写死 edu / crm 等项目名——新增项目无需改脚本。
+
+```bash
+sudo ./upload-backup.sh backup                                        # 扫描并打包所有项目
+sudo ./upload-backup.sh list                                          # 列出本地上传归档
+sudo ./upload-backup.sh list crm                                      # 只看 crm 项目
+sudo ./upload-backup.sh restore /usr/local/lnmp/backup/2026-11/...-upload-crm_upload.tar.gz
+sudo ./upload-backup.sh restore <归档> --force                        # 确认后覆盖回站点
+sudo ./upload-backup.sh restore <归档> --force /tmp/somewhere         # 覆盖到指定目录
+```
+
+- 扫描起点：`config.ini` 的 `www_dir`，留空为 `<仓库根>/www`；目录名取
+  `upload_backup_dirs`，留空则沿用 `upload_dirs`（默认 `upload asset`）。自动排除
+  `vendor/`、`node_modules/`、`.git/`、`.upgrade-backup/`，空目录跳过。
+- 落点：`/usr/local/lnmp/backup/<年-月>/<时间戳>-upload-<项目>_<目录>.tar.gz`，例如
+  `2026-11-30-094900-upload-crm_upload.tar.gz`；嵌套项目 `default/crm` 记为
+  `default_crm_upload`。归档内保留相对站点根的路径，恢复时原样放回。
+- **恢复默认只预览**：不加 `--force` 会解到 `backup/.upload-restore/` 并列出条目，
+  不改动站点；加 `--force` 才解回站点根，且只覆盖归档内同名文件，不会删除当前
+  已有的其它文件。归档内含绝对路径或 `..` 时直接拒绝恢复。
+- 上传目录是持续写入的数据，打包时若某个文件正被写入可能被跳过，脚本会告警但保留
+  其余归档；对一致性要求高时建议在业务低峰执行。
+- 与异地备份：`backup-push` 会把本轮数据库归档与上传归档**一并**加密推送；从远端
+  取回解密后用本脚本 `restore` 恢复，`remote-backup.sh restore` 只走数据库导入。
+
 ## 异地备份（rclone）
 
-`db.sh` 只做本地备份；`remote-backup.sh` 在此基础上做**异地备份**：用开源工具
+本地备份由 `db.sh`（数据库）与 `upload-backup.sh`（上传目录）完成；`remote-backup.sh`
+在此基础上做**异地备份**：用开源工具
 [rclone](https://rclone.org/)（MIT 许可）把备份**加密后**传到远端，防止本机磁盘损坏、
 勒索病毒、机房故障导致本地备份一起丢失。默认对**文件内容与文件名都加密**（rclone crypt），
 远端即使被读取也看不到明文。
@@ -139,6 +169,9 @@ sudo ./remote-backup.sh restore 2026-11/xxx    # 从远端取回解密并导入�
   请把该目录单独备份到安全处。
 - **校验**：上传后比对字节数与 sha256（下载回来算），一致才算成功；失败保留本地备份不删。
 - **保留**：按 `init` 设定的天数删除远端与本地旧备份，`keep_count>0` 时额外保留最近 N 个。
+- **一次推送全部**：`backup-push` 会把本轮新产生的归档一并推送——`db.sh` 的 MongoDB
+  (`*-mongo.archive.gz`) 与 `upload-backup.sh` 产出的各项目上传归档 (`*-upload-*.tar.gz`)。
+  数据库恢复仍走 `restore`，上传目录恢复走 `upload-backup.sh restore`。
 - **定时任务**：例如每天 03:30 执行（写入 `/etc/cron.d/lnmp-remote-backup`）：
 
   ```cron

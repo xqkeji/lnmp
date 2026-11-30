@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # ============================================================================
-# remote-backup.sh - 数据库备份异地推送（rclone + crypt 加密）
+# remote-backup.sh - 数据库 + 上传目录备份的异地推送（rclone + crypt 加密）
 #
-# 定位：db.sh 只做本地逻辑备份，本脚本负责"加密 -> 校验 -> 传远端 -> 保留 -> 告警"。
-# 不改动 db.sh；全程非交互（除一次性 init 向导），可安全挂 cron。
+# 定位：db.sh / upload-backup.sh 只做本地备份，本脚本负责"加密 -> 校验 -> 传远端 -> 保留"。
+# 不改动那两个脚本；全程非交互（除一次性 init 向导），可安全挂 cron。
+# backup-push 会把本轮新产生的数据库归档与上传目录归档一并推送。
 #
 # 前置：
 #   1. rclone 无需预装：优先用仓库 bin/rclone，否则找系统 PATH，都没有则按 config.ini
@@ -13,12 +14,13 @@
 #
 # 用法：
 #   sudo ./remote-backup.sh init                  一次性向导：选底层远端、生成 crypt、测试连通
-#   sudo ./remote-backup.sh backup-push           本地备份 -> 加密上传 -> 校验 -> 保留 -> 报告
+#   sudo ./remote-backup.sh backup-push           数据库+上传目录本地备份 -> 加密上传 -> 校验 -> 保留
 #   sudo ./remote-backup.sh push <file>           只推送一个已有的本地备份文件
 #   sudo ./remote-backup.sh list                  列出远端备份（crypt 透明显示解密名）
 #   sudo ./remote-backup.sh prune                 按保留策略清理远端与本地旧备份
 #   sudo ./remote-backup.sh verify                校验配置、rclone 与 crypt 连通性
-#   sudo ./remote-backup.sh restore <remote路径>  从远端取回并导入（整库覆盖，谨慎）
+#   sudo ./remote-backup.sh restore <remote路径>  从远端取回数据库并导入（整库覆盖，谨慎）
+#                                                上传目录归档请取回后用 upload-backup.sh restore
 #
 # 安全：
 #   - crypt 密码随机生成并 rclone obscure，写进独立 rclone.conf（chmod 600）；
@@ -105,12 +107,13 @@ usage() {
 用法：sudo ./remote-backup.sh <命令> [参数]
 
   init                       一次性向导：选底层远端、设置目录、生成 crypt、测试连通
-  backup-push                本地备份 -> 加密上传 -> 校验 -> 保留 -> 报告（供 cron 调用）
+  backup-push                数据库 + 上传目录本地备份 -> 加密上传 -> 校验 -> 保留（供 cron 调用）
   push <file>                只推送一个已有的本地备份文件
   list                       列出远端备份
   prune                      按保留策略清理远端与本地旧备份
   verify                     校验配置与连通性
-  restore <remote路径>       从远端取回并导入（整库覆盖，谨慎）
+  restore <remote路径>       从远端取回数据库并导入（整库覆盖，谨慎）
+                             上传目录归档请用 upload-backup.sh restore 恢复
 
 首次使用请先执行 init；除 init 外全部非交互，可安全用于定时任务。
 EOF
@@ -257,15 +260,32 @@ EOF
 }
 
 # ---------- 本地备份 -------------------------------------------------------
+# 生成本轮数据库 + 上传目录归档，把本轮新增文件路径（每行一个）写入 $1。
+# 用"备份前清单 vs 备份后清单"识别本轮产物，避免按 mtime 误判跨批次文件。
 local_backup() {
-  step "调用 db.sh 生成本地备份"
+  local outfile="$1"
+  mkdir -p "$RB_TMP"
+  local before="$RB_TMP/.before-$$" after="$RB_TMP/.after-$$"
+  # -o 两侧分组后再接 -print，否则只打印最后一类
+  find "$LOCAL_BACKUP_DIR" -type f \( -name '*-mongo.archive.gz' -o -name '*-upload-*.tar.gz' \) \
+    -print 2>/dev/null | sort > "$before"
+
+  step "调用 db.sh 生成本地数据库备份"
   "$ROOT_DIR/db.sh" backup || die "db.sh backup 失败，未执行上传"
-  # 取本轮最新文件
-  local f
-  f="$(find "$LOCAL_BACKUP_DIR" -type f -name '*-mongo.archive.gz' -printf '%T@ %p\n' 2>/dev/null \
-       | sort -rn | head -1 | cut -d' ' -f2-)"
-  [[ -n $f && -s $f ]] || die "未找到 db.sh 产出的备份文件"
-  printf '%s' "$f"
+
+  if [[ -x "$ROOT_DIR/upload-backup.sh" ]]; then
+    step "调用 upload-backup.sh 生成本地上传目录备份"
+    "$ROOT_DIR/upload-backup.sh" backup \
+      || warn "upload-backup.sh 失败，仍继续推送已生成的数据库备份"
+  else
+    warn "未找到 upload-backup.sh，跳过上传目录备份"
+  fi
+
+  find "$LOCAL_BACKUP_DIR" -type f \( -name '*-mongo.archive.gz' -o -name '*-upload-*.tar.gz' \) \
+    -print 2>/dev/null | sort > "$after"
+
+  comm -13 "$before" "$after" > "$outfile"
+  rm -f "$before" "$after"
 }
 
 # ---------- 推送 -----------------------------------------------------------
@@ -301,11 +321,20 @@ push_file() {
 
 do_backup_push() {
   require_root; require_conf; require_rclone
+  local list="$RB_TMP/.batch-$$"
+  mkdir -p "$RB_TMP"
+  local_backup "$list"
+  local -a files=()
+  mapfile -t files < "$list"
+  rm -f "$list"
+  [[ ${#files[@]} -gt 0 ]] || die "本轮未产生任何备份文件，未执行上传"
+  step "本轮待推送 ${#files[@]} 个文件（数据库 + 上传目录）"
   local f
-  f="$(local_backup)"
-  push_file "$f"
+  for f in "${files[@]}"; do
+    push_file "$f"
+  done
   do_prune
-  info "异地备份流程全部完成。"
+  info "异地备份流程全部完成（本轮推送 ${#files[@]} 个文件）。"
 }
 
 do_push() {
@@ -342,8 +371,8 @@ do_prune() {
   fi
 
   step "清理本地超过 ${days} 天的备份"
-  find "$LOCAL_BACKUP_DIR" -type f -name '*-mongo.archive.gz' -mtime "+${days}" -print -delete \
-    2>/dev/null | sed 's/^/    删除 /'
+  find "$LOCAL_BACKUP_DIR" -type f \( -name '*-mongo.archive.gz' -o -name '*-upload-*.tar.gz' \) \
+    -mtime "+${days}" -print -delete 2>/dev/null | sed 's/^/    删除 /'
   info "保留策略执行完毕。"
 }
 
@@ -370,6 +399,16 @@ do_restore() {
   rclone copyto "${CRYPT_REMOTE}:${rel}" "$dst" || die "取回失败：$rel"
   [[ -s $dst ]] || die "取回文件为空"
   info "已解密到：$dst"
+
+  # 上传目录归档不进数据库导入流程，避免误把 tar.gz 交给 mongorestore
+  case "$(basename "$dst")" in
+    *-upload-*.tar.gz)
+      info "识别为上传目录归档，跳过数据库导入。"
+      info "预览恢复：sudo $ROOT_DIR/upload-backup.sh restore $dst"
+      info "确认覆盖：sudo $ROOT_DIR/upload-backup.sh restore $dst --force"
+      return 0 ;;
+  esac
+
   step "调用 db.sh import 导入（整库覆盖，同名集合先删）"
   "$ROOT_DIR/db.sh" import "$dst" || die "导入失败，解密文件保留在 $dst 供排查"
   info "导入完成。临时文件：$dst（可手动删除）"
